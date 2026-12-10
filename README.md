@@ -158,8 +158,8 @@ Postgres instead; the page, API and live updates work the same. The server creat
 
 ### Change history and point-in-time
 
-**In the page:** pick a date and time under **View as of** in the header to see the whole ledger (positions,
-loans, charts, NAV) as it was at that moment. The view is read only and pauses live updates; **Back to live**
+**In the page:** pick a date under **View as of** in the header to see the whole ledger (positions,
+loans, charts, NAV) as it was at the end of that day (your browser's time zone; today shows the state now). The view is read only and pauses live updates; **Back to live**
 returns. Day counts such as "matures in 7d" are still measured from today.
 
 

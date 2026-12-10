@@ -90,8 +90,8 @@ document.addEventListener('DOMContentLoaded', () => {
   box.prepend(note); box.prepend(btn);
 });
 
-/* Self-hosted only: "View as of" in the header shows the whole ledger as it was at a past moment
-   (GET /api/data?at=…, from the Postgres change history). Read only; "Back to live" returns. */
+/* Self-hosted only: "View as of" in the header shows the whole ledger as it was at the end of a past day
+   (GET /api/data?at=…, from the Postgres change history; today = now). Read only; "Back to live" returns. */
 document.addEventListener('DOMContentLoaded', () => {
   const box = document.querySelector('header .status'); if (!box) return;
   const css = document.createElement('style');
@@ -100,26 +100,29 @@ document.addEventListener('DOMContentLoaded', () => {
     'body.rx-past header{box-shadow:inset 0 -3px 0 #d97706}';
   document.head.appendChild(css);
   const wrap = document.createElement('label'); wrap.className = 'rxasof'; wrap.hidden = true;
-  wrap.title = 'Show the whole ledger as it was at this moment (read only)';
-  const input = Object.assign(document.createElement('input'), {type:'datetime-local', step:60});
+  wrap.title = 'Show the whole ledger as it was at the end of this day (read only)';
+  const input = Object.assign(document.createElement('input'), {type:'date'});
   input.setAttribute('aria-label', 'View the ledger as of');
   const live = Object.assign(document.createElement('button'), {type:'button', className:'btn', textContent:'Back to live', hidden:true});
   const note = document.createElement('span'); note.className = 'faint'; note.setAttribute('role', 'status');
   wrap.append('View as of', input); box.prepend(note); box.prepend(live); box.prepend(wrap);
-  const local = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  const pretty = d => d.toLocaleString([], {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'});
+  const local = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);   // YYYY-MM-DD, this browser's day
+  const pretty = d => d.toLocaleDateString([], {day:'numeric', month:'short', year:'numeric'});
   fetch('/api/history', {cache:'no-store'}).then(r => r.ok ? r.json() : null).then(h => {
     if (!h || !h.start) return;    // no change history (SQLite): leave the control out
     input.min = local(new Date(h.start)); wrap.hidden = false;
   }).catch(() => {});
+  input.max = local(new Date());
   input.addEventListener('focus', () => { input.max = local(new Date()); });
   input.addEventListener('change', async () => {
     if (!input.value) return;
-    const when = new Date(input.value);          // read in this browser's time zone
-    if (when > new Date()) { note.textContent = 'That moment is in the future'; return; }
+    const [y, m, d] = input.value.split('-').map(Number);
+    const end = new Date(y, m - 1, d, 23, 59, 59, 999), now = new Date();   // end of that day, this browser's time zone
+    if (new Date(y, m - 1, d) > now) { input.value = ''; note.textContent = 'That day is in the future'; return; }
+    const today = end > now;
     note.textContent = 'Loading…';
     try {
-      await window.rxLedgerTime.viewAt(when.toISOString(), pretty(when));
+      await window.rxLedgerTime.viewAt((today ? now : end).toISOString(), pretty(end) + (today ? ' (now)' : ' (end of day)'));
       note.textContent = ''; live.hidden = false; document.body.classList.add('rx-past');
     } catch (e) { input.value = ''; note.textContent = e.start ? 'History starts ' + pretty(new Date(e.start)) : e.message; }
   });
