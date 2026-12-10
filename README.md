@@ -158,6 +158,11 @@ Postgres instead; the page, API and live updates work the same. The server creat
 
 ### Change history and point-in-time
 
+**In the page:** pick a date and time under **View as of** in the header to see the whole ledger (positions,
+loans, charts, NAV) as it was at that moment. The view is read only and pauses live updates; **Back to live**
+returns. Day counts such as "matures in 7d" are still measured from today.
+
+
 On Postgres, a database trigger appends every insert, update and delete on `docs` to `docs_history`
 (time, operation, record, the record after the change, and `source`: `rx-ledger` for the page,
 `rx-ledger-load` for loads and restores). Re-saving a record without changes is not recorded.
@@ -218,4 +223,4 @@ Kept per browser only (not on the server): scenarios, loop calculators, whether 
 ## API
 
 `GET /api/data` · `PUT|PATCH|DELETE /api/doc/<positions|loans|plans|settings>/<id>` · `GET /api/events` (SSE) ·
-`POST /api/snapshot` · `GET /api/snapshots`
+`POST /api/snapshot` · `GET /api/snapshots` · `GET /api/data?at=<ISO time>` (ledger at that moment, Postgres) · `GET /api/history`

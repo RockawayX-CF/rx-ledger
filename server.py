@@ -13,9 +13,12 @@ API (all JSON):
   GET    /api/events                server-sent events, one per change: {"coll", "id", "data" | null}
   POST   /api/snapshot              save a snapshot now, body {"label": "..."} optional
   GET    /api/snapshots             stored snapshots, newest first (no data, just id/time/label/count)
+  GET    /api/data?at=<ISO time>    every document as it was at that moment (Postgres change history)
+  GET    /api/history               {"start": ISO time history begins | null}: how far back ?at= can go
 """
 import json, os, queue, re, sqlite3, sys, threading, time
 from datetime import datetime
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -98,6 +101,12 @@ class SqliteStore:
         if label:
             (bdir / (stem + ".label")).write_text(label)
         return target.name
+
+    def history_start(self):
+        return None                       # change history is kept only on Postgres
+
+    def rows_at(self, ts):
+        raise NotImplementedError
 
     def list_snapshots(self, bdir, limit):
         out = []
@@ -235,6 +244,12 @@ class PostgresStore:
         tmp.write_text(body)
         tmp.replace(target)
         return "snapshots/" + week
+
+    def history_start(self):
+        return self._run(lambda c: c.execute("SELECT min(changed_at) FROM docs_history").fetchone()[0])
+
+    def rows_at(self, ts):
+        return self._run(lambda c: c.execute("SELECT coll, id, data FROM ledger_at(%s)", (ts,)).fetchall())
 
     def list_snapshots(self, bdir, limit):
         rows = self._run(lambda c: c.execute(
@@ -404,12 +419,39 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(page)
         if path == "/api/data":
+            query = parse_qs(urlsplit(self.path).query)
+            if "at" in query:
+                return self.send_data_at(query["at"][0])
             return self.send_json(200, all_docs())
+        if path == "/api/history":
+            with _db_lock:
+                start = _store.history_start()
+            return self.send_json(200, {"start": start.isoformat() if start else None})
         if path == "/api/events":
             return self.stream()
         if path == "/api/snapshots":
             return self.send_json(200, list_snapshots())
         self.send_json(404, {"error": "not found"})
+
+    def send_data_at(self, text):
+        # "View as of" in the page: the whole ledger as it was at one moment, rebuilt from docs_history.
+        try:
+            ts = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return self.send_json(400, {"error": "at must be an ISO time, e.g. 2026-11-30T17:00:00Z"})
+        if ts.tzinfo is None:
+            return self.send_json(400, {"error": "at needs a time zone, e.g. 2026-11-30T17:00:00Z"})
+        with _db_lock:
+            start = _store.history_start()
+            if start is None:
+                return self.send_json(501, {"error": "No change history: it is kept only when the ledger runs on Postgres"})
+            if ts < start:
+                return self.send_json(404, {"error": "History starts at " + start.isoformat(), "start": start.isoformat()})
+            rows = _store.rows_at(ts)
+        out = {c: {} for c in COLLECTIONS}
+        for coll, doc_id, data in rows:
+            out.setdefault(coll, {})[doc_id] = data
+        return self.send_json(200, out)
 
     def stream(self):
         q = queue.Queue()

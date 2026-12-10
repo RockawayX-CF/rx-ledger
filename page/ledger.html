@@ -35,6 +35,7 @@ h1 .dim{color:var(--muted);font-weight:500}
 .status{font:12.5px var(--mono);color:var(--muted);display:flex;align-items:center;gap:12px;text-transform:uppercase;letter-spacing:.06em}
 .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--faint);margin-right:6px;vertical-align:1px}
 .dot.live{background:var(--up);box-shadow:0 0 6px var(--up)}
+.dot.past{background:#d97706;box-shadow:0 0 6px #d97706}
 #clock{color:var(--ink)}
 
 h2{margin:0;font:600 12.5px/1 var(--cond);letter-spacing:.14em;text-transform:uppercase;color:var(--ink)}
@@ -1873,8 +1874,14 @@ renderAll();
   const user = await window.claude.use('user');
   const can = user ? await user.can('data.write') : null;
   S.canWrite = can !== false; S.writeChecked = can === true; toggleAdd();
+  S.canWriteLive = S.canWrite;
   const onErr = e => { $('dot').className = 'dot'; $('status').textContent = e && e.code === 'revoked' ? 'Access ended' : 'Disconnected — reload to reconnect'; };
-  const live = () => { $('dot').className = 'dot live'; $('status').textContent = S.canWrite ? 'Live · editable' : 'Live · view only'; };
+  const live = () => { $('dot').className = S.pastAt ? 'dot past' : 'dot live';
+    $('status').textContent = S.pastAt ? 'As of ' + S.pastAt + ' · read only' : S.canWrite ? 'Live · editable' : 'Live · view only'; };
+  // "View as of": the data source swaps the documents for a past moment and calls this; null = back to live.
+  // Editing is off while a past moment is shown, so nothing can be written over the live ledger from it.
+  window.rxSetPast = label => { S.pastAt = label || null; S.canWrite = !S.pastAt && S.canWriteLive;
+    document.querySelectorAll('.cellin').forEach(el => el.remove()); toggleAdd(); live(); renderAll(); };
   db.collection('positions').onSnapshot(snap => { S.pos = new Map(snap.docs.map(d => [d.id, d.data()])); S.gotPos = true; live(); if (!document.querySelector('.cellin')) renderAll(); }, onErr);
   db.collection('plans').onSnapshot(snap => {   // keep a variant being typed in until its save lands
     const next = new Map(snap.docs.map(d => [d.id, d.data()]));
