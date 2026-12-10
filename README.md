@@ -223,4 +223,4 @@ Kept per browser only (not on the server): scenarios, loop calculators, whether 
 ## API
 
 `GET /api/data` · `PUT|PATCH|DELETE /api/doc/<positions|loans|plans|settings>/<id>` · `GET /api/events` (SSE) ·
-`POST /api/snapshot` · `GET /api/snapshots`
+`POST /api/snapshot` · `GET /api/snapshots` · `GET /api/data?at=<ISO time>` (ledger at that moment, Postgres) · `GET /api/history`
