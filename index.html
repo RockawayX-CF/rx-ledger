@@ -737,6 +737,7 @@ function derive(sc, plan){
   const income = sumBy(rows, r => (r.ret||0)*r.value);
   const navAdj = isNum(S.settings.navAdj) ? S.settings.navAdj : 0;
   const NAV = GMV - loanTotal + navAdj;
+  rows.forEach(r => { r.navShare = NAV > 0 ? r.value/NAV : null; });   // no meaningful share when NAV is zero or negative
   const exit7 = sumBy(rows.filter(r => isNum(r.emerg) && r.emerg <= 7), r => r.value);
   const quant = {pnl: qPnl, bucket: qBucket, cap: qCap, applied: !!(qPnl && qCap > 0)};
   return {rows, loans, unlinked, GMV, loanTotal, cost, income, navAdj, NAV, exit7, quant, plan:planInfo};
@@ -776,7 +777,9 @@ function renderSummary(D){
 /* ---------------- positions table ---------------- */
 const COLS = [
   {k:'name', l:'Position'}, {k:'strategy', l:'Strategy'}, {k:'underlying', l:'Underlying'}, {k:'chain', l:'Chain'},
-  {k:'value', l:'Current value', r:1}, {k:'share', l:'% of gross', r:1}, {k:'ret', l:'Exp. return', r:1},
+  {k:'value', l:'Current value', r:1}, {k:'share', l:'% of gross', r:1},
+  {k:'navShare', l:'% of NAV', r:1, tip:"Current value as a share of NAV (gross value minus loans, plus the NAV adjustment). With borrowing the lines add up to more than 100%: the total equals gross value / NAV, the leverage."},
+  {k:'ret', l:'Exp. return', r:1},
   {k:'borrowed', l:'Borrowed', r:1}, {k:'looped', l:'Looped yield', r:1}, {k:'carry', l:'Carry room (bp)', r:1, tip:"How many basis points the borrow cost on this position\u2019s loans can rise before looping stops adding return: asset yield minus current borrow cost. Yellow under 150bp; orange below zero, where the loop already earns less than holding the position without borrowing."}, {k:'zeroAt', l:'0% at borrow', r:1, tip:"The borrow rate at which the looped position earns 0% on your equity: asset yield \u00d7 leverage \u00f7 (leverage \u2212 1). Above this rate the loop loses money."}, {k:'monthly', l:'Net / month', r:1},
   {k:'contract', l:'Maturity (d)', r:1}, {k:'emerg', l:'Exit (d)', r:1}, {k:'overcoll', l:'OC', tip:"Overcollateralised: Yes when the position is backed by collateral worth more than the amount at risk (e.g. a loan secured by assets above its value), No when it is unsecured or undercollateralised. Set per position in its editor."},
 ];
@@ -809,6 +812,7 @@ function cell(c, x, isAgg){
       if (x.quant) return `<span class="tag qtag" title="Set by the CEX P&L tile, spread over the bucket by balance">P&amp;L</span><span class="num">${pct(x.ret,1)}</span>`;
       return editable(x.id,'ret',pct(x.ret,1),'pct');
     case 'share': return `<span class="num">${pct(x.share,1)}</span><span class="mini"><i style="width:${Math.min(100,x.share/0.12*100)}%"></i></span>`;
+    case 'navShare': return isNum(x.navShare) ? `<span class="num">${pct(x.navShare,1)}</span>` : '';
     case 'borrowed': return x.borrowed > 0 ? `<span class="num" title="${esc((x.lenders||[]).join(', '))}">${fmt(x.borrowed)}</span>` : '';
     case 'looped': return x.value ? loopedCell(x) : '';
     case 'scLooped': { if (!x.value || !isNum(x.scLooped)) return ''; const d = isNum(x.looped) ? x.scLooped - x.looped : 0;
@@ -832,7 +836,7 @@ function cmp(a,b){ const A = sv(a), B = sv(b); if (A===null && B===null) return 
   return (typeof A==='string' || typeof B==='string' ? String(A).localeCompare(String(B)) : (A>B)-(A<B)) * S.dir; }
 
 /* totals for any set of lines: blended return, borrowing and looped yield on equity */
-function agg(name, list, GMV){
+function agg(name, list, GMV, NAV){
   const value = sumBy(list, k => k.value), borrowed = sumBy(list, k => k.borrowed), cost = sumBy(list, k => k.borrowCost);
   const income = sumBy(list, k => (k.ret||0)*k.value), equity = value - borrowed;
   const uniq = f => { const u = [...new Set(list.map(f).filter(Boolean))]; return u.length === 1 ? u[0] : ''; };  // mixed groups leave the column blank
@@ -840,7 +844,7 @@ function agg(name, list, GMV){
   let scLooped = null;
   if (list.length && list[0].sc){ const v = sumBy(list,k=>k.sc.value), bo = sumBy(list,k=>k.sc.borrowed), inc = sumBy(list,k=>(k.sc.ret||0)*k.sc.value), co = sumBy(list,k=>k.sc.borrowCost);
     scLooped = bo > 0 ? (v-bo > 0 ? (inc-co)/(v-bo) : null) : (v ? inc/v : null); }
-  return {name, value, borrowed, borrowCost:cost, equity, scLooped, share:GMV?value/GMV:0, monthly:sumBy(list,k=>k.monthly),
+  return {name, value, borrowed, borrowCost:cost, equity, scLooped, share:GMV?value/GMV:0, navShare:NAV>0?value/NAV:null, monthly:sumBy(list,k=>k.monthly),
     ret: value ? income/value : null, looped: borrowed>0 ? (equity>0 ? (income-cost)/equity : null) : (value ? income/value : null),
     lenders:[...new Set(list.flatMap(k=>k.lenders||[]))],
     strategy:uniq(k=>k.strategy), underlying:uniq(k=>k.underlying), chain:uniq(k=>k.chain), venue:list.length===1?list[0].venue:uniq(k=>k.venue),
@@ -856,7 +860,7 @@ function renderPositions(D){
   // level 1: bucket (optional); level 2: counterparty group; level 3: line
   const buckets = new Map();
   vis.forEach(r => { const b = S.bundle ? (r.bucket || 'Unassigned') : ''; if (!buckets.has(b)) buckets.set(b, []); buckets.get(b).push(r); });
-  const bItems = [...buckets].map(([b, list]) => ({b, x:agg(b, list, D.GMV), list})).sort((p,q) => cmp(p.x,q.x));
+  const bItems = [...buckets].map(([b, list]) => ({b, x:agg(b, list, D.GMV, D.NAV), list})).sort((p,q) => cmp(p.x,q.x));
   const canDrag = S.canWrite && S.bundle;
   const dragAttrs = key => canDrag ? ` draggable="true" data-drag="${esc(key)}"` : '';
   const lineRow = (x, lvl) => `<tr class="row lvl${lvl}${x.value>0?'':' zero'}" data-open="${esc(x.id)}" data-bucket="${esc(x.bucket||'Unassigned')}"${dragAttrs('p:'+x.id)}>` +
@@ -869,7 +873,7 @@ function renderPositions(D){
     if (S.bundle){ h += headRow(B.x, 'b:'+B.b, 0, B.list.length, 'bkt', B.b); if (S.collapsed.has('b:'+B.b)) continue; }
     const groups = new Map(), items = [];
     B.list.forEach(r => { if (r.group){ if (!groups.has(r.group)) groups.set(r.group, []); groups.get(r.group).push(r); } else items.push({x:r}); });
-    for (const [g, kids] of groups) items.push({x:agg(g, kids, D.GMV), kids:kids.sort(cmp)});
+    for (const [g, kids] of groups) items.push({x:agg(g, kids, D.GMV, D.NAV), kids:kids.sort(cmp)});
     items.sort((p,q) => cmp(p.x,q.x));
     for (const it of items){
       if (!it.kids){ h += lineRow(it.x, base); continue; }
@@ -878,9 +882,9 @@ function renderPositions(D){
     }
   }
   t.tBodies[0].innerHTML = h || `<tr><td class="empty" colspan="${cols.length}">No positions match the filters.</td></tr>`;
-  const T = agg('', vis, D.GMV), filtered = S.strat.size || S.q;
+  const T = agg('', vis, D.GMV, D.NAV), filtered = S.strat.size || S.q;
   const wd = T.value ? sumBy(vis.filter(x=>isNum(x.contract)), x => x.contract*x.value)/T.value : null;
-  const foot = {name: filtered?'Filtered total':'Total portfolio', value:fmt(T.value), share:pct(T.share,1), ret:pct(T.ret,2), borrowed:T.borrowed?fmt(T.borrowed):'',
+  const foot = {name: filtered?'Filtered total':'Total portfolio', value:fmt(T.value), share:pct(T.share,1), navShare:pct(T.navShare,1), ret:pct(T.ret,2), borrowed:T.borrowed?fmt(T.borrowed):'',
     looped:pct(T.looped,2), scLooped:pct(T.scLooped,2), monthly:fmt(T.monthly), contract:isNum(wd)?wd.toFixed(1):''};
   t.tFoot.innerHTML = '<tr>' + cols.map(c => `<td class="${c.r?'r num':''}"${c.k==='contract'?' title="Value-weighted"':''}>${foot[c.k] ?? ''}</td>`).join('') + '</tr>' +
     (D.unlinked.length && !filtered ? `<tr><td colspan="${cols.length}" class="muted" style="font-weight:400;border-top:none;white-space:normal">Not matched to collateral, so not in looped yields: ${D.unlinked.map(l => esc(l.lender)+' '+mm(l.amount)).join(', ')}. The net yield at the top includes it.</td></tr>` : '');
